@@ -6,3 +6,4 @@ __pycache__/
 *.pyc
 .swiftpm/
 PROJECT_PLAN.md
+*.dmg

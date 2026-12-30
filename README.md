@@ -34,7 +34,18 @@
 - 编译环境：Xcode 或 Command Line Tools（`xcode-select --install`）
 - 架构：Universal Binary（同时包含 `arm64` 与 `x86_64`；目前仅在 Apple Silicon 真机完成运行实测，Intel 仅完成编译与架构校验）
 
-### 从源码编译运行
+### 方式一：下载 DMG 安装（推荐）
+
+前往 [GitHub Releases](https://github.com/blackAirFun/DiskWatch/releases) 下载 `DiskWatch-0.2.0-rc.dmg`，双击打开后将 `DiskWatch.app` 拖入 `Applications` 文件夹即可。
+
+> **关于未做 Apple 公证的首次打开提示**：本软件为免费开源构建，当前使用本地临时签名（ad-hoc），未购买 Apple Developer 开发者公证。从浏览器下载的 `.dmg` 会带有 macOS 隔离标记，首次打开可能提示“无法验证开发者”或“已损坏”。可任选以下方式放行：
+> 1. 终端执行（推荐，一步到位）：
+>    ```bash
+>    xattr -dr com.apple.quarantine /Applications/DiskWatch.app
+>    ```
+> 2. 或先双击尝试打开一次，再前往 **「系统设置 → 隐私与安全性」** 底部点击 **「仍要打开」**（macOS 15 Sequoia 上已收紧右键直接打开）。
+
+### 方式二：从源码编译运行
 
 ```bash
 cd mac-app
@@ -42,11 +53,14 @@ bash build-app.sh     # 编译 Universal Binary 并组装 DiskWatch.app
 open DiskWatch.app    # 菜单栏出现硬盘图标
 ```
 
-- **开机自启**：建议先将 `DiskWatch.app` 拖入 `/Applications/`，再打开卡片底部的「开机自启」开关。
-- **关于临时签名**：当前构建为本地临时签名（ad-hoc），跨设备分发时 macOS Gatekeeper 会拦截提示无法验证开发者。可**右键点击 `DiskWatch.app` →「打开」**，或在终端执行：
-  ```bash
-  xattr -dr com.apple.quarantine /Applications/DiskWatch.app
-  ```
+> 自行在本地编译的应用不带下载隔离标记，双击可直接运行。如需长期开机自启，建议先将 `DiskWatch.app` 拖入 `/Applications/`，再打开卡片底部的「开机自启」开关。
+
+### 打包 DMG（维护者）
+
+```bash
+cd mac-app
+bash build-dmg.sh     # 生成 DiskWatch-0.2.0-rc.dmg 并打印 SHA-256
+```
 
 ### Webhook 推送配置（可选）
 
