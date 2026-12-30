@@ -88,8 +88,3 @@ open DiskWatch.app    # 菜单栏出现硬盘图标
   - `Sources/DiskWatch/`：菜单栏 App、采样、诊断、账本、极简设置区
   - `Resources/AppIcon.icns`：极简深灰钛金属硬盘图标
 - `disk_watch.py`：早期 Python 逻辑验证原型（仅供参考，正式版以 `mac-app/` 为准）
-
-## 后续可选方向
-
-- 正式签名前若需面向公众分发，可后续补 Developer ID 签名、公证、DMG 打包与 Homebrew cask
-- 按需扩展 Windows 托盘版（Rust，共享账本与诊断规则规范）
