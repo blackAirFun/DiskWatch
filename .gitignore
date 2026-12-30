@@ -5,3 +5,4 @@ mac-app/DiskWatch.app/
 __pycache__/
 *.pyc
 .swiftpm/
+PROJECT_PLAN.md
