@@ -27,7 +27,7 @@ fi
 # 本地自用临时签名(ad-hoc); 陌生人下载会被 Gatekeeper 拦截, 见 README 说明
 codesign --force --deep --sign - "$APP"
 
-echo "已生成 $APP (v0.2.0 RC)"
+echo "已生成 $APP (v0.3.0 RC)"
 echo "架构:$(lipo -info "$APP/Contents/MacOS/DiskWatch")"
 echo "大小:$(du -sh "$APP" | cut -f1)"
 echo "运行:open $APP   (菜单栏会出现一个硬盘图标)"

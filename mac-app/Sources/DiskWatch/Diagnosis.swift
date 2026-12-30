@@ -75,26 +75,71 @@ enum Diagnosis {
 
     /// topName/topBytes: 今日写入最多的进程(已按 App 聚合);
     /// topPath: 该进程或组内写入最多项的可执行路径;
-    /// todayBytes: 今日总写入; avg7: 近7天日均; swapDeltaToday: 今日 swap/pageouts 写入增量估算。
+    /// todayBytes: 今日总写入; avg7: 近7天日均; swapDeltaToday: 今日 swap/pageouts 写入增量估算;
+    /// lastHourBytes: 最近 1 小时全盘写入; hourlyBurstGB: 1 小时突发报警阈值(0=关闭);
+    /// warnGB / dangerGB: 全天警告/危险线; mutedApps: 用户手动静音的应用集合。
     static func evaluate(
         topName: String?,
         topPath: String? = nil,
         topBytes: UInt64,
         todayBytes: UInt64,
         avg7: UInt64?,
-        swapDeltaToday: UInt64 = 0
+        swapDeltaToday: UInt64 = 0,
+        lastHourBytes: UInt64 = 0,
+        hourlyBurstGB: Double = 20,
+        warnGB: Double = 50,
+        dangerGB: Double = 200,
+        mutedApps: Set<String> = []
     ) -> Finding? {
         let gb = Double(todayBytes) / gbBytes
         let topShare = todayBytes > 0 ? Double(topBytes) / Double(todayBytes) : 0
         let swapShare = todayBytes > 0 ? Double(swapDeltaToday) / Double(todayBytes) : 0
         let swapGB = Double(swapDeltaToday) / gbBytes
-        let isSpike = gb >= 50 || (avg7.map { $0 > 0 && todayBytes > $0 * 3 } ?? false)
+
+        let isTopMuted = topName.map { mutedApps.contains($0) } ?? false
+        let isDanger = dangerGB > 0 && gb >= dangerGB
+        let isHourlyBurst = hourlyBurstGB > 0 && (Double(lastHourBytes) / gbBytes) >= hourlyBurstGB
+        let isSpike = (warnGB > 0 && gb >= warnGB) || (avg7.map { $0 > 0 && todayBytes > $0 * 3 } ?? false)
+
+        // 静音豁免: 当排行第一且占 >40% 的应用被静音时,平时不亮红点不打扰;
+        // 仅当突破危险线(安全保险丝)时仍强制提醒。
+        if isTopMuted, topShare > 0.4, let topName {
+            if isDanger {
+                return Finding(
+                    isAlert: true,
+                    text: "尽管 \(topName) 已静音,但今日总写入已达 \(fmt(todayBytes))(超过危险线),建议检查一下。"
+                )
+            }
+            return nil
+        }
 
         // 免权限 swap 检测(替代无 root 下不可读的 kernel_task)
         if (swapShare > 0.3 && swapGB >= 10) || (gb >= 20 && swapGB >= 15 && swapDeltaToday >= topBytes) {
             return Finding(
                 isAlert: true,
                 text: "内存不够用了,系统今天往硬盘交换了 \(fmt(swapDeltaToday)),建议关掉几个占内存的大程序。"
+            )
+        }
+
+        // 1 小时突发写入报警(未静音时生效)
+        if isHourlyBurst {
+            if let topName, topShare > 0.4 {
+                let lowerName = topName.lowercased()
+                let lowerPath = (topPath ?? "").lowercased()
+                if let hit = known.first(where: { $0.matches(lowerName, lowerPath) }) {
+                    return Finding(
+                        isAlert: true,
+                        text: "\(hit.label) 最近 1 小时写入较猛(全盘 1 小时共写 \(fmt(lastHourBytes)))。\(hit.advice)"
+                    )
+                }
+                return Finding(
+                    isAlert: true,
+                    text: "\(topName) 最近 1 小时写入较猛(全盘 1 小时共写 \(fmt(lastHourBytes)))。打开活动监视器→磁盘确认一下。"
+                )
+            }
+            return Finding(
+                isAlert: true,
+                text: "最近 1 小时写入 \(fmt(lastHourBytes)),写入速度明显偏高。打开活动监视器→磁盘确认一下。"
             )
         }
 

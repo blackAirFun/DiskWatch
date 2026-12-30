@@ -68,7 +68,45 @@ struct DiskWatchApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private static let hasLaunchedBeforeKey = "hasLaunchedBefore"
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)   // 不显示 Dock 图标
+
+        // 首次启动自动展开一次菜单栏卡片,避免用户以为双击没反应
+        if !UserDefaults.standard.bool(forKey: Self.hasLaunchedBeforeKey) {
+            UserDefaults.standard.set(true, forKey: Self.hasLaunchedBeforeKey)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                self?.openMenuBarPopover()
+            }
+        }
+    }
+
+    /// 再次双击 DiskWatch.app 时自动展开菜单栏卡片
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openMenuBarPopover()
+        return false
+    }
+
+    private func openMenuBarPopover() {
+        for window in NSApp.windows {
+            if let button = findStatusBarButton(in: window.contentView) {
+                button.performClick(nil)
+                return
+            }
+        }
+    }
+
+    private func findStatusBarButton(in view: NSView?) -> NSStatusBarButton? {
+        guard let view else { return nil }
+        if let button = view as? NSStatusBarButton {
+            return button
+        }
+        for subview in view.subviews {
+            if let found = findStatusBarButton(in: subview) {
+                return found
+            }
+        }
+        return nil
     }
 }

@@ -193,6 +193,7 @@ final class Monitor: ObservableObject {
     @Published var todayWritten: UInt64 = 0
     @Published var todayRead: UInt64 = 0
     @Published var todayIncomplete: Bool = false
+    @Published var lastHourWritten: UInt64 = 0
     @Published var ranking: [(name: String, bytes: UInt64)] = []
     @Published var diagnosis: Diagnosis.Finding?
     @Published var avg7Written: UInt64?
@@ -210,16 +211,21 @@ final class Monitor: ObservableObject {
     }
     @Published var warnGBSetting: Double
     @Published var dangerGBSetting: Double
+    @Published var hourlyBurstGBSetting: Double
     @Published var webhookURLSetting: String
+    @Published var mutedApps: Set<String>
 
     var isAlert: Bool { diagnosis?.isAlert ?? false }
 
     private static let dailyPushKey = "dailyPush"
     private static let alertedLevelsKey = "alertedLevels"
     private static let lastReportDayKey = "lastReportDay"
+    private static let lastHourlyAlertAtKey = "lastHourlyAlertAt"
     private static let warnGBKey = "warnGB"
     private static let dangerGBKey = "dangerGB"
+    private static let hourlyBurstGBKey = "hourlyBurstGB"
     private static let webhookURLKey = "webhookURL"
+    private static let mutedAppsKey = "mutedApps"
 
     private static let gbBytes: UInt64 = 1_073_741_824
     private static let tbBytes: UInt64 = 1_099_511_627_776
@@ -252,6 +258,8 @@ final class Monitor: ObservableObject {
 
     private var alertedLevels: Set<String> = []
     private var lastReportDay: String?
+    private var lastHourlyAlertAt: Date?
+    private var recentMinuteWrites: [(at: Date, bytes: UInt64)] = [] // 纯内存 1 小时滑动窗口,零额外落盘
 
     private let reportHour = 21
 
@@ -284,7 +292,13 @@ final class Monitor: ObservableObject {
         warnGBSetting = (storedWarn.flatMap { $0 > 0 ? $0 : nil }) ?? 50
         let storedDanger = UserDefaults.standard.object(forKey: Self.dangerGBKey) as? Double
         dangerGBSetting = (storedDanger.flatMap { $0 > 0 ? $0 : nil }) ?? 200
+        let storedBurst = UserDefaults.standard.object(forKey: Self.hourlyBurstGBKey) as? Double
+        hourlyBurstGBSetting = (storedBurst.flatMap { $0 >= 0 ? $0 : nil }) ?? 20
         webhookURLSetting = UserDefaults.standard.string(forKey: Self.webhookURLKey) ?? ""
+        mutedApps = Set(UserDefaults.standard.stringArray(forKey: Self.mutedAppsKey) ?? [])
+        if let ts = UserDefaults.standard.object(forKey: Self.lastHourlyAlertAtKey) as? Double {
+            lastHourlyAlertAt = Date(timeIntervalSince1970: ts)
+        }
 
         // 先同步采集当前时刻完整基线(含 DiskCounter + NVMe SMART + bootTime)
         let initialSnap = sampleQueue.sync {
@@ -337,10 +351,29 @@ final class Monitor: ObservableObject {
         return .invalid
     }
 
+    func toggleMute(appName: String) {
+        if mutedApps.contains(appName) {
+            mutedApps.remove(appName)
+        } else {
+            mutedApps.insert(appName)
+        }
+        UserDefaults.standard.set(Array(mutedApps).sorted(), forKey: Self.mutedAppsKey)
+        publish(today: activeDay, record: todayRecord)
+    }
+
+    func unmute(appName: String) {
+        guard mutedApps.remove(appName) != nil else { return }
+        UserDefaults.standard.set(Array(mutedApps).sorted(), forKey: Self.mutedAppsKey)
+        publish(today: activeDay, record: todayRecord)
+    }
+
     @discardableResult
-    func saveSettings(warnGB: Double, dangerGB: Double, webhookURL: String) -> String? {
+    func saveSettings(warnGB: Double, dangerGB: Double, hourlyBurstGB: Double, webhookURL: String) -> String? {
         guard warnGB > 0, dangerGB > warnGB else {
             return "警告线需大于 0，且危险线需大于警告线。"
+        }
+        guard hourlyBurstGB >= 0 else {
+            return "1 小时突发阈值不能为负数（填 0 表示关闭）。"
         }
         let trimmedWebhook = webhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
         switch Self.validateWebhookURL(trimmedWebhook) {
@@ -354,15 +387,18 @@ final class Monitor: ObservableObject {
 
         warnGBSetting = warnGB
         dangerGBSetting = dangerGB
+        hourlyBurstGBSetting = hourlyBurstGB
         webhookURLSetting = trimmedWebhook
 
         UserDefaults.standard.set(warnGB, forKey: Self.warnGBKey)
         UserDefaults.standard.set(dangerGB, forKey: Self.dangerGBKey)
+        UserDefaults.standard.set(hourlyBurstGB, forKey: Self.hourlyBurstGBKey)
         if trimmedWebhook.isEmpty {
             UserDefaults.standard.removeObject(forKey: Self.webhookURLKey)
         } else {
             UserDefaults.standard.set(trimmedWebhook, forKey: Self.webhookURLKey)
         }
+        publish(today: activeDay, record: todayRecord)
         return nil
     }
 
@@ -527,11 +563,16 @@ final class Monitor: ObservableObject {
         }
 
         var changed = false
+        let now = Date()
         if delta.diskWritten > 0 {
             todayRecord.written += delta.diskWritten
             unsavedWrittenBytes += delta.diskWritten
+            recentMinuteWrites.append((at: now, bytes: delta.diskWritten))
             changed = true
         }
+        let hourCutoff = now.addingTimeInterval(-3600)
+        recentMinuteWrites.removeAll { $0.at < hourCutoff }
+        lastHourWritten = recentMinuteWrites.reduce(UInt64(0)) { $0 + $1.bytes }
         if delta.diskRead > 0 {
             todayRecord.read += delta.diskRead
             changed = true
@@ -615,7 +656,12 @@ final class Monitor: ObservableObject {
             topBytes: ranking.first?.bytes ?? 0,
             todayBytes: record.written,
             avg7: avg7Written,
-            swapDeltaToday: record.swapWritten
+            swapDeltaToday: record.swapWritten,
+            lastHourBytes: lastHourWritten,
+            hourlyBurstGB: hourlyBurstGBSetting,
+            warnGB: warnGBSetting,
+            dangerGB: dangerGBSetting,
+            mutedApps: mutedApps
         )
     }
 
@@ -624,19 +670,69 @@ final class Monitor: ObservableObject {
     @discardableResult
     private func checkAlerts(today: String, written: UInt64) -> Bool {
         let gb = Double(written) / Double(Self.gbBytes)
-        for (level, line) in [("danger", dangerGBSetting), ("warn", warnGBSetting)] where gb >= line {
-            let key = "\(today)-\(level)"
-            guard !alertedLevels.contains(key) else { break }
-            alertedLevels.insert(key)
-            UserDefaults.standard.set(Array(alertedLevels), forKey: Self.alertedLevelsKey)
-            let lineLabel = line >= 1 ? "\(Int(line)) GB" : String(format: "%.0f MB", line * 1024)
-            let body = "今天已写入 \(Diagnosis.fmt(written)),超过 \(lineLabel) 警戒线。"
-                + (diagnosis.map { " \($0.text)" } ?? "点开图标看看谁在写。")
-            notify(title: "磁盘写入报警", body: body)
-            pushWebhook(title: "磁盘写入报警", body: body)
-            return true
+        let hourGB = Double(lastHourWritten) / Double(Self.gbBytes)
+        let topName = ranking.first?.name
+        let topBytes = ranking.first?.bytes ?? 0
+        let topShare = written > 0 ? Double(topBytes) / Double(written) : 0
+        let isTopMuted = topName.map { mutedApps.contains($0) } ?? false
+
+        // 1) 每日危险线(安全底线,无视静音)
+        if dangerGBSetting > 0 && gb >= dangerGBSetting {
+            let key = "\(today)-danger"
+            if !alertedLevels.contains(key) {
+                alertedLevels.insert(key)
+                UserDefaults.standard.set(Array(alertedLevels), forKey: Self.alertedLevelsKey)
+                let lineLabel = Self.fmtLine(dangerGBSetting)
+                let body = "今天已写入 \(Diagnosis.fmt(written)),超过 \(lineLabel) 危险线。"
+                    + (diagnosis.map { " \($0.text)" } ?? "点开图标看看谁在写。")
+                notify(title: "磁盘写入报警", body: body)
+                pushWebhook(title: "磁盘写入报警", body: body)
+                return true
+            }
+            return false
         }
+
+        // 若排行第一且占 >40% 的应用已被静音,跳过警告线与突发报警推送
+        if isTopMuted && topShare > 0.4 {
+            return false
+        }
+
+        // 2) 每日警告线
+        if warnGBSetting > 0 && gb >= warnGBSetting {
+            let key = "\(today)-warn"
+            if !alertedLevels.contains(key) {
+                alertedLevels.insert(key)
+                UserDefaults.standard.set(Array(alertedLevels), forKey: Self.alertedLevelsKey)
+                let lineLabel = Self.fmtLine(warnGBSetting)
+                let body = "今天已写入 \(Diagnosis.fmt(written)),超过 \(lineLabel) 警戒线。"
+                    + (diagnosis.map { " \($0.text)" } ?? "点开图标看看谁在写。")
+                notify(title: "磁盘写入报警", body: body)
+                pushWebhook(title: "磁盘写入报警", body: body)
+                return true
+            }
+        }
+
+        // 3) 最近 1 小时突发写入报警(60 分钟冷却防刷屏)
+        if hourlyBurstGBSetting > 0 && hourGB >= hourlyBurstGBSetting {
+            let now = Date()
+            let cooledDown = lastHourlyAlertAt.map { now.timeIntervalSince($0) >= 3600 } ?? true
+            if cooledDown {
+                lastHourlyAlertAt = now
+                UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Self.lastHourlyAlertAtKey)
+                let lineLabel = Self.fmtLine(hourlyBurstGBSetting)
+                let body = "最近 1 小时已写入 \(Diagnosis.fmt(lastHourWritten)),超过 \(lineLabel) 突发线。"
+                    + (diagnosis.map { " \($0.text)" } ?? "点开图标看看谁在写。")
+                notify(title: "磁盘突发写入报警", body: body)
+                pushWebhook(title: "磁盘突发写入报警", body: body)
+                return true
+            }
+        }
+
         return false
+    }
+
+    private static func fmtLine(_ line: Double) -> String {
+        line >= 1 ? "\(Int(line)) GB" : String(format: "%.0f MB", line * 1024)
     }
 
     private func checkDailyReport(today: String, record: DayRecord) {

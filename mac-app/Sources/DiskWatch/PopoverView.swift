@@ -11,7 +11,9 @@ struct PopoverView: View {
     // 设置草稿状态
     @State private var warnText: String = ""
     @State private var dangerText: String = ""
+    @State private var hourlyBurstText: String = ""
     @State private var webhookDraft: String = ""
+    @State private var hoveredApp: String?
     @State private var settingsMessage: String?
     @State private var settingsIsError: Bool = false
     @State private var isTestingWebhook: Bool = false
@@ -22,6 +24,7 @@ struct PopoverView: View {
         _showSettings = State(initialValue: initialShowSettings)
         _warnText = State(initialValue: Self.fmtThreshold(monitor.warnGBSetting))
         _dangerText = State(initialValue: Self.fmtThreshold(monitor.dangerGBSetting))
+        _hourlyBurstText = State(initialValue: Self.fmtThreshold(monitor.hourlyBurstGBSetting))
         _webhookDraft = State(initialValue: monitor.webhookURLSetting)
     }
 
@@ -141,21 +144,45 @@ struct PopoverView: View {
             }
             let maxBytes = max(UInt64(1), monitor.ranking.first?.bytes ?? 1)
             ForEach(Array(monitor.ranking.prefix(6)), id: \.name) { row in
+                let isMuted = monitor.mutedApps.contains(row.name)
                 VStack(spacing: 4) {
-                    HStack {
-                        Text(row.name).font(.callout.weight(.medium)).lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text(row.name)
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(isMuted ? .secondary : .primary)
+                            .lineLimit(1)
+                        if isMuted || hoveredApp == row.name {
+                            Button {
+                                monitor.toggleMute(appName: row.name)
+                            } label: {
+                                Image(systemName: "bell.slash")
+                                    .font(.caption2)
+                                    .foregroundStyle(isMuted ? .secondary : .tertiary)
+                            }
+                            .buttonStyle(.plain)
+                            .help(isMuted ? "已静音异常报警，点击取消静音" : "静音此应用的异常报警")
+                        }
                         Spacer()
                         Text(Diagnosis.fmt(row.bytes)).font(.callout.monospacedDigit())
                     }
                     GeometryReader { geo in
                         RoundedRectangle(cornerRadius: 3)
-                            .fill(row.bytes == maxBytes && monitor.isAlert ? Color.red : Color.accentColor)
+                            .fill(row.bytes == maxBytes && monitor.isAlert && !isMuted ? Color.red : (isMuted ? Color.secondary.opacity(0.45) : Color.accentColor))
                             .frame(
                                 width: max(2, geo.size.width * CGFloat(row.bytes) / CGFloat(maxBytes)),
                                 height: 6
                             )
                     }
                     .frame(height: 6)
+                }
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    hoveredApp = hovering ? row.name : (hoveredApp == row.name ? nil : hoveredApp)
+                }
+                .contextMenu {
+                    Button(isMuted ? "取消静音" : "静音此应用的异常报警") {
+                        monitor.toggleMute(appName: row.name)
+                    }
                 }
             }
             let shown = monitor.ranking.prefix(6).reduce(UInt64(0)) { $0 + $1.bytes }
@@ -242,18 +269,52 @@ struct PopoverView: View {
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("报警警戒线（GB）").font(.callout.weight(.medium))
-                HStack(spacing: 12) {
-                    HStack(spacing: 6) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 4) {
                         Text("警告").font(.caption).foregroundStyle(.secondary)
                         TextField("50", text: $warnText)
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 72)
+                            .frame(width: 56)
                     }
-                    HStack(spacing: 6) {
+                    HStack(spacing: 4) {
                         Text("危险").font(.caption).foregroundStyle(.secondary)
                         TextField("200", text: $dangerText)
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 72)
+                            .frame(width: 56)
+                    }
+                    HStack(spacing: 4) {
+                        Text("1h突发").font(.caption).foregroundStyle(.secondary)
+                        TextField("20", text: $hourlyBurstText)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 50)
+                    }
+                }
+                Text("1h 突发填 0 可关闭；危险线始终生效，不受单个应用静音影响。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            if !monitor.mutedApps.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("已静音应用").font(.callout.weight(.medium))
+                    let sortedMuted = monitor.mutedApps.sorted()
+                    ForEach(sortedMuted, id: \.self) { app in
+                        HStack {
+                            Image(systemName: "bell.slash")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Text(app).font(.caption).lineLimit(1)
+                            Spacer()
+                            Button {
+                                monitor.unmute(appName: app)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("恢复此应用报警")
+                        }
                     }
                 }
             }
@@ -308,17 +369,19 @@ struct PopoverView: View {
     private func syncDraftsFromMonitor() {
         warnText = Self.fmtThreshold(monitor.warnGBSetting)
         dangerText = Self.fmtThreshold(monitor.dangerGBSetting)
+        hourlyBurstText = Self.fmtThreshold(monitor.hourlyBurstGBSetting)
         webhookDraft = monitor.webhookURLSetting
     }
 
     private func saveCurrentSettings() {
         guard let warn = Double(warnText.trimmingCharacters(in: .whitespaces)),
-              let danger = Double(dangerText.trimmingCharacters(in: .whitespaces)) else {
+              let danger = Double(dangerText.trimmingCharacters(in: .whitespaces)),
+              let burst = Double(hourlyBurstText.trimmingCharacters(in: .whitespaces)) else {
             settingsIsError = true
             settingsMessage = "警戒线请输入有效数字。"
             return
         }
-        if let err = monitor.saveSettings(warnGB: warn, dangerGB: danger, webhookURL: webhookDraft) {
+        if let err = monitor.saveSettings(warnGB: warn, dangerGB: danger, hourlyBurstGB: burst, webhookURL: webhookDraft) {
             settingsIsError = true
             settingsMessage = err
         } else {

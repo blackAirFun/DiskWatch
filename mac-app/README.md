@@ -1,4 +1,4 @@
-# DiskWatch · Mac 版 v0.2.0 RC（Swift 原生）
+# DiskWatch · Mac 版 v0.3.0 RC（Swift 原生）
 
 菜单栏一个图标，异常亮红点；点开是今日总写入 + 进程排行 + 诊断一句话，右上角齿轮可配警戒线与 `https://` 推送 Webhook。后台每分钟醒一次读计数器，其余时间睡觉。
 
@@ -18,9 +18,9 @@ open DiskWatch.app    # 菜单栏出现硬盘图标
 
 | 文件 | 作用 |
 |---|---|
-| `DiskWatchApp.swift` | 菜单栏图标 + 彩色红点（非模板绘制），不进 Dock |
-| `PopoverView.swift` | 点击卡片：今天 / 7 天 / SSD 寿命 + 右上角齿轮极简设置区（含 `https://` 校验与测试按钮） |
-| `Monitor.swift` | 账本核心：1h / ≥1GB / 报警 / 同步休眠关机退出落盘、`history.jsonl` 归档迁移、崩溃回填、`incomplete` 判定、延迟通知授权 |
+| `DiskWatchApp.swift` | 菜单栏图标 + 彩色红点（非模板绘制），首次启动/再次双击自动展开卡片，不进 Dock |
+| `PopoverView.swift` | 点击卡片：今天（含单应用静音）/ 7 天 / SSD 寿命 + 右上角齿轮极简设置区（含 1h 突发阈值与已静音管理） |
+| `Monitor.swift` | 账本核心：1h / ≥1GB / 报警 / 同步休眠关机退出落盘、1h 内存滑动窗口突发报警与冷却、静音持久化、`history.jsonl` |
 | `DiskCounter.swift` | 读内核内置盘计数器（校验 `Internal` / `disk0`），排除外置盘与 DMG |
 | `ProcessSampler.swift` | `proc_pid_rusage` + `proc_pidpath` 按 `.app` 聚合、`kern.boottime`、免权限 swap 增量 |
 | `Diagnosis.swift` | 已知元凶识别（Antigravity / Codex / Claude / swap / iCloud / Docker / Chrome） |
